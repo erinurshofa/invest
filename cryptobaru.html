@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Crypto + QQQ Investor Dashboard (Professional DSA Edition)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  body { background-color: #f5f6fa; color: #2f3640; padding: 20px; }
+  h1 { text-align: center; margin-bottom: 20px; color: #2f3640; }
+
+  .table-container { overflow-x: auto; background: #fff; border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
+  table { width: 100%; border-collapse: collapse; min-width: 1400px; }
+  th, td { padding: 12px 15px; text-align: center; white-space: nowrap; }
+  th { background-color: #f0f0f0; cursor: pointer; user-select: none; }
+  th.sort-asc::after { content: " ▲"; }
+  th.sort-desc::after { content: " ▼"; }
+  tr:nth-child(even) { background-color: #fafafa; }
+  tr:hover { background-color: #f1f6ff; }
+
+  .price-up { color: #2ecc71; font-weight: bold; }
+  .price-down { color: #e74c3c; font-weight: bold; }
+
+  #search { width: 100%; max-width: 300px; margin: 20px auto; display: block; padding: 8px 12px; border-radius: 6px; border: 1px solid #ccc; }
+  .sparkline { height: 30px; width: 100px; }
+
+  footer { text-align: center; margin-top: 20px; font-size: 12px; color: #888; }
+
+  #portfolioSummary {
+    margin-top: 20px; background: #fff; padding: 15px;
+    border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.05);
+  }
+</style>
+</head>
+
+<body>
+
+<h1>Crypto + QQQ Investor Dashboard<br><small>Professional DSA Edition</small></h1>
+
+<input type="text" id="search" placeholder="Search...">
+
+<div class="table-container">
+  <div class="loading" id="loading">Loading data...</div>
+  <table id="cryptoTable" style="display:none;">
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Price (USD)</th>
+        <th>Holdings</th>
+        <th>Total Value</th>
+        <th>24h Change</th>
+        <th>RSI</th>
+        <th>MACD</th>
+        <th>Momentum Score</th>
+        <th>Volatility</th>
+        <th>Support</th>
+        <th>Resistance</th>
+        <th>DSA Rating</th>
+        <th>7d Trend</th>
+      </tr>
+    </thead>
+    <tbody id="cryptoBody"></tbody>
+  </table>
+</div>
+
+<div id="portfolioSummary">
+  <h2>Portfolio Summary</h2>
+  <div id="portfolioInfo">Loading portfolio data...</div>
+</div>
+
+<footer>Data via CoinGecko • Yahoo Finance • DSA Professional Engine</footer>
+
+<script>
+/* ========================
+      CONFIGURATION
+======================== */
+const CRYPTO_API =
+  "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=bitcoin,ethereum,solana,pax-gold,tether,monero,ripple&order=market_cap_desc&sparkline=true&price_change_percentage=24h";
+
+const USDT_API = "https://api.coingecko.com/api/v3/simple/price?ids=tether&vs_currencies=idr";
+
+const userHoldings = {
+  bitcoin: 0,
+  ethereum: 0.01394329,
+  solana: 0.5412994,
+  "pax-gold": 0.02852468,
+  tether: 0,
+  monero: 0,
+  ripple: 0.0,        // ✅ XRP Added Here
+  qqq: 0.135700983,
+  smh: 0.027079988,
+  gold: 0
+};
+
+let cryptoData = [];
+let idrRate = 16000;
+
+/* ========================
+    UTILITIES
+======================== */
+function formatUSD(n) { return "$" + n.toLocaleString("en-US",{minimumFractionDigits:2}); }
+function formatPct(n) { return (n||0).toFixed(2)+"%"; }
+
+/* ========================
+   TECHNICAL INDICATORS
+======================== */
+function EMA(arr,p){const k=2/(p+1);let e=arr[0];for(let i=1;i<arr.length;i++) e=arr[i]*k+e*(1-k);return e;}
+
+function calcRSI(data,period=14){
+  if(data.length<15) return 50;
+  let gains=0,loss=0;
+  for(let i=1;i<period;i++){
+    let d=data[i]-data[i-1];
+    if(d>=0) gains+=d; else loss+=-d;
+  }
+  const rs=gains/(loss||0.00001);
+  return 100-(100/(1+rs));
+}
+
+function calcMACD(data){
+  if(data.length<30) return 0;
+  return EMA(data,12)-EMA(data,26);
+}
+
+function calcVolatility(data){
+  let pct=[];
+  for(let i=1;i<data.length;i++){
+    pct.push(Math.abs((data[i]-data[i-1])/data[i-1])*100);
+  }
+  return pct.reduce((a,b)=>a+b)/pct.length;
+}
+
+function calcSupport(data){
+  return Math.min(...data.slice(-7));
+}
+
+function calcResistance(data){
+  return Math.max(...data.slice(-7));
+}
+
+function momentumScore(rsi,macd,change){
+  let score = 0;
+  if(rsi > 50) score += 30;
+  if(macd > 0) score += 40;
+  if(change > 0) score += 30;
+  return score; // <== 0 - 100
+}
+
+function dsaRating(score,vol){
+  if(score > 70 && vol < 4) return "A (Strong Buy)";
+  if(score > 60) return "B (Buy)";
+  if(score > 45) return "C (Neutral)";
+  if(score > 30) return "D (Risky)";
+  return "E (Avoid)";
+}
+
+/* ========================
+      FETCHING
+======================== */
+async function getIDR(){
+  try{
+    const res=await fetch(USDT_API);
+    const j=await res.json();
+    idrRate = j.tether.idr;
+  }catch{}
+  return idrRate;
+}
+
+async function fetchCrypto(){
+  document.getElementById("loading").style.display="block";
+
+  await getIDR();
+
+  const res = await fetch(CRYPTO_API);
+  const json = await res.json();
+
+  cryptoData = json.map(c => {
+    const prices = c.sparkline_in_7d.price;
+    const holdings = userHoldings[c.id] || 0;
+    
+    const rsi  = calcRSI(prices);
+    const macd = calcMACD(prices);
+    const vol  = calcVolatility(prices);
+    const sup  = calcSupport(prices);
+    const res  = calcResistance(prices);
+    const mScore = momentumScore(rsi,macd,c.price_change_percentage_24h);
+    const rating = dsaRating(mScore,vol);
+    
+    return {
+      id: c.id,
+      name: c.name,
+      current_price_usd: c.current_price,
+      holdings,
+      total_value_usd: c.current_price * holdings,
+      change_24h: c.price_change_percentage_24h,
+      sparkline: prices,
+      rsi, macd, vol, support: sup, resistance: res,
+      momentum: mScore,
+      dsa_rating: rating
+    };
+  });
+
+  renderTable(cryptoData);
+  renderPortfolio(cryptoData);
+}
+
+/* ========================
+     RENDERING
+======================== */
+function renderTable(data){
+  const tbody=document.getElementById("cryptoBody");
+  tbody.innerHTML="";
+
+  data.forEach(c=>{
+    const tr=document.createElement("tr");
+
+    tr.innerHTML=`
+      <td>${c.name}</td>
+      <td>${formatUSD(c.current_price_usd)}</td>
+      <td>${c.holdings}</td>
+      <td>${formatUSD(c.total_value_usd)}</td>
+      <td class="${c.change_24h>=0?'price-up':'price-down'}">${formatPct(c.change_24h)}</td>
+      <td>${c.rsi.toFixed(1)}</td>
+      <td>${c.macd.toFixed(3)}</td>
+      <td>${c.momentum}</td>
+      <td>${c.vol.toFixed(2)}%</td>
+      <td>${formatUSD(c.support)}</td>
+      <td>${formatUSD(c.resistance)}</td>
+      <td>${c.dsa_rating}</td>
+      <td><canvas class="sparkline"></canvas></td>
+    `;
+
+    tbody.appendChild(tr);
+    drawSparkline(tr.querySelector("canvas"),c.sparkline);
+  });
+
+  document.getElementById("loading").style.display="none";
+  document.getElementById("cryptoTable").style.display="table";
+}
+
+function drawSparkline(canvas,data){
+  const ctx=canvas.getContext("2d");
+  canvas.width=100; canvas.height=30;
+
+  const max=Math.max(...data);
+  const min=Math.min(...data);
+
+  ctx.beginPath();
+  data.forEach((p,i)=>{
+    const x=i/(data.length-1)*canvas.width;
+    const y=canvas.height-((p-min)/(max-min))*canvas.height;
+    i===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+  });
+  ctx.strokeStyle="#3498db";
+  ctx.lineWidth=1.5;
+  ctx.stroke();
+}
+
+/* ========================
+    PORTFOLIO SUMMARY
+======================== */
+function renderPortfolio(data){
+  const total = data.reduce((s,c)=>s+c.total_value_usd,0);
+  const best = data.reduce((a,b)=>a.change_24h>b.change_24h?a:b);
+  const worst = data.reduce((a,b)=>a.change_24h<b.change_24h?a:b);
+
+  document.getElementById("portfolioInfo").innerHTML=`
+    <p><b>Total Portfolio:</b> ${formatUSD(total)}</p>
+    <p><b>Best Performer:</b> ${best.name} (${formatPct(best.change_24h)})</p>
+    <p><b>Worst Performer:</b> ${worst.name} (${formatPct(worst.change_24h)})</p>
+    <p>Last Update: ${new Date().toLocaleString()}</p>
+  `;
+}
+
+/* ======================== */
+fetchCrypto();
+setInterval(fetchCrypto,60000);
+
+/* Search */
+document.getElementById("search").addEventListener("input",e=>{
+  const t=e.target.value.toLowerCase();
+  renderTable(cryptoData.filter(x=>x.name.toLowerCase().includes(t)));
+});
+</script>
+
+</body>
+</html>
